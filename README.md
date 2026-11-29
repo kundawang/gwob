@@ -40,6 +40,30 @@ Example:
         // ...
     }
 
+# Transforming a mesh
+
+Use `TransformAffine` to bring a model from its authoring coordinate system
+into the game coordinate system. It returns a new, transformed `Obj` and never
+modifies the original mesh. Positions are transformed by the full 4x4 matrix
+(including the homogeneous divide); normals use the inverse-transpose rule and
+are normalized, so they stay correct under non-uniform scaling. UVs,
+materials, groups and indices are preserved.
+
+    // Row-major 4x4 affine matrix: scale (2,4,12) then translate (3,-4,7).
+    m := gwob.Matrix4{
+        2, 0, 0, 3,
+        0, 4, 0, -4,
+        0, 0, 12, 7,
+        0, 0, 0, 1,
+    }
+
+    // KeepFrontFace reverses triangle winding when the matrix contains a
+    // reflection, preserving the original front-facing side.
+    out, err := o.TransformAffine(m, &gwob.TransformOptions{KeepFrontFace: true})
+    if err != nil {
+        // singular or non-finite matrix, zero homogeneous w, or float32 overflow
+    }
+
 # Example
 
 Run the example:
