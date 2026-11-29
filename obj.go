@@ -3,18 +3,18 @@ Package gwob is a pure Go parser for Wavefront .OBJ 3D geometry file format.
 
 Example:
 
-    // Error handling omitted for simplicity.
+	// Error handling omitted for simplicity.
 
-    import "github.com/udhos/gwob"
+	import "github.com/udhos/gwob"
 
-    options := &gwob.ObjParserOptions{} // parser options
+	options := &gwob.ObjParserOptions{} // parser options
 
-    o, errObj := gwob.NewObjFromFile("gopher.obj", options) // parse
+	o, errObj := gwob.NewObjFromFile("gopher.obj", options) // parse
 
-    // Scan OBJ groups
-    for _, g := range o.Groups {
-        // snip
-    }
+	// Scan OBJ groups
+	for _, g := range o.Groups {
+	    // snip
+	}
 
 See also: https://github.com/udhos/gwob
 */
@@ -765,16 +765,20 @@ func pushIndex(currGroup *Group, o *Obj, i int) {
 	currGroup.IndexCount++
 }
 
-func addVertex(p *objParser, o *Obj, index string, options *ObjParserOptions) error {
+// resolveVertex resolves an OBJ face corner into a unified vertex index,
+// appending vertex data to o.Coord when the corner is seen for the first time.
+// It does not add the resulting index to the current group; callers decide
+// whether (and how many times) the corner takes part in triangles.
+func resolveVertex(p *objParser, o *Obj, index string, options *ObjParserOptions) (faceCorner, error) {
 	ind := splitSlash(strings.Replace(index, "//", "/0/", 1))
 	size := len(ind)
 	if size < 1 || size > 3 {
-		return fmt.Errorf("addVertex: line=%d bad index=[%s] size=%d", p.lineCount, index, size)
+		return faceCorner{}, fmt.Errorf("resolveVertex: line=%d bad index=[%s] size=%d", p.lineCount, index, size)
 	}
 
 	v, err := strconv.ParseInt(ind[0], 10, 32)
 	if err != nil {
-		return fmt.Errorf("addVertex: line=%d bad integer 1st index=[%s]: %v", p.lineCount, ind[0], err)
+		return faceCorner{}, fmt.Errorf("resolveVertex: line=%d bad integer 1st index=[%s]: %v", p.lineCount, ind[0], err)
 	}
 	vi := solveRelativeIndex(int(v), p.vertLines)
 
@@ -784,7 +788,7 @@ func addVertex(p *objParser, o *Obj, index string, options *ObjParserOptions) er
 	if hasTextureCoord {
 		t, e := strconv.ParseInt(ind[1], 10, 32)
 		if e != nil {
-			return fmt.Errorf("addVertex: line=%d bad integer 2nd index=[%s]: %v", p.lineCount, ind[1], e)
+			return faceCorner{}, fmt.Errorf("resolveVertex: line=%d bad integer 2nd index=[%s]: %v", p.lineCount, ind[1], e)
 		}
 		ti = solveRelativeIndex(int(t), p.textLines)
 		tIndex = strconv.Itoa(ti)
@@ -795,7 +799,7 @@ func addVertex(p *objParser, o *Obj, index string, options *ObjParserOptions) er
 	if size > 2 {
 		n, e := strconv.ParseInt(ind[2], 10, 32)
 		if e != nil {
-			return fmt.Errorf("addVertex: line=%d bad integer 3rd index=[%s]: %v", p.lineCount, ind[2], e)
+			return faceCorner{}, fmt.Errorf("resolveVertex: line=%d bad integer 3rd index=[%s]: %v", p.lineCount, ind[2], e)
 		}
 		ni = solveRelativeIndex(int(n), p.normLines)
 		nIndex = strconv.Itoa(ni)
@@ -805,13 +809,12 @@ func addVertex(p *objParser, o *Obj, index string, options *ObjParserOptions) er
 
 	// known unified index?
 	if i, ok := p.indexTable[absIndex]; ok {
-		pushIndex(p.currGroup, o, i)
-		return nil
+		return faceCorner{unified: i, vi: vi}, nil
 	}
 
 	vOffset := vi * 3
-	if vOffset+2 >= len(p.vertCoord) {
-		return fmt.Errorf("err: line=%d invalid vertex index=[%s]", p.lineCount, ind[0])
+	if vi < 0 || vOffset+2 >= len(p.vertCoord) {
+		return faceCorner{}, fmt.Errorf("err: line=%d invalid vertex index=[%s]", p.lineCount, ind[0])
 	}
 
 	o.Coord = append(o.Coord, p.vertCoord[vOffset+0]) // x
@@ -821,8 +824,8 @@ func addVertex(p *objParser, o *Obj, index string, options *ObjParserOptions) er
 	if tIndex != "" && hasTextureCoord {
 		tOffset := ti * 2
 
-		if tOffset+1 >= len(p.textCoord) {
-			return fmt.Errorf("err: line=%d invalid texture index=[%s]", p.lineCount, ind[1])
+		if ti < 0 || tOffset+1 >= len(p.textCoord) {
+			return faceCorner{}, fmt.Errorf("err: line=%d invalid texture index=[%s]", p.lineCount, ind[1])
 		}
 
 		o.Coord = append(o.Coord, p.textCoord[tOffset+0]) // u
@@ -833,6 +836,10 @@ func addVertex(p *objParser, o *Obj, index string, options *ObjParserOptions) er
 	if !options.IgnoreNormals && nIndex != "" {
 		nOffset := ni * 3
 
+		if ni < 0 || nOffset+2 >= len(p.normCoord) {
+			return faceCorner{}, fmt.Errorf("err: line=%d invalid normal index=[%s]", p.lineCount, ind[2])
+		}
+
 		o.Coord = append(o.Coord, p.normCoord[nOffset+0]) // x
 		o.Coord = append(o.Coord, p.normCoord[nOffset+1]) // y
 		o.Coord = append(o.Coord, p.normCoord[nOffset+2]) // z
@@ -841,11 +848,11 @@ func addVertex(p *objParser, o *Obj, index string, options *ObjParserOptions) er
 	}
 
 	// add unified index
-	pushIndex(p.currGroup, o, p.indexCount)
-	p.indexTable[absIndex] = p.indexCount
+	unified := p.indexCount
+	p.indexTable[absIndex] = unified
 	p.indexCount++
 
-	return nil
+	return faceCorner{unified: unified, vi: vi}, nil
 }
 
 func smoothGroup(s string) (int, error) {
@@ -907,37 +914,67 @@ func parseLine(p *objParser, o *Obj, line string, options *ObjParserOptions) (bo
 
 		face := line[2:]
 		f := strings.Fields(face)
-		size := len(f)
-		if size < 3 || size > 4 {
-			return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] size=%d", p.lineCount, face, size)
+		if len(f) < 3 {
+			return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] size=%d", p.lineCount, face, len(f))
 		}
+
+		// Resolve every corner first so that, if the face is malformed,
+		// nothing has been added to the index list.
+		corners := make([]faceCorner, len(f))
+		for i, index := range f {
+			c, err := resolveVertex(p, o, index, options)
+			if err != nil {
+				return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] index_v%d=[%s]: %v", p.lineCount, face, i, index, err)
+			}
+			corners[i] = c
+		}
+
+		if len(f) > 3 && !(len(f) == 4 && !quadNeedsEarClip(corners, p.vertCoord)) {
+			// Simple planar polygon: triangulate it while keeping the original
+			// outline, so concave faces do not lose their notch or spill out.
+			// Plain (convex) quads keep the legacy split below.
+			if tri, ok := triangulatePolygon(corners, p.vertCoord); ok && len(tri) > 0 {
+				for _, c := range tri {
+					pushIndex(p.currGroup, o, c.unified)
+				}
+				p.triangles += len(tri) / 3
+				break
+			}
+
+			if len(f) != 4 {
+				// Not a simple planar polygon. Fall back to sequential corner
+				// windows only when the face does not self-intersect; otherwise
+				// the fan would fill regions that are not part of the face.
+				if !polygonSelfIntersects(corners, p.vertCoord) {
+					for i := 1; i+1 < len(corners); i++ {
+						pushIndex(p.currGroup, o, corners[0].unified)
+						pushIndex(p.currGroup, o, corners[i].unified)
+						pushIndex(p.currGroup, o, corners[i+1].unified)
+					}
+					p.triangles += len(corners) - 2
+					break
+				}
+				return ErrNonFatal, fmt.Errorf("parseLine: line=%d non-simple polygon face=[%s] size=%d", p.lineCount, face, len(f))
+			}
+
+			// Legacy quad layout kept for compatibility: v0 v1 v2 / v2 v3 v0.
+		}
+
 		// triangle face: v0 v1 v2
 		// quad face:
 		// v0 v1 v2 v3 =>
 		// v0 v1 v2
 		// v2 v3 v0
 		p.triangles++
-		if err := addVertex(p, o, f[0], options); err != nil {
-			return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] index_v0=[%s]: %v", p.lineCount, face, f[0], err)
-		}
-		if err := addVertex(p, o, f[1], options); err != nil {
-			return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] index_v1=[%s]: %v", p.lineCount, face, f[1], err)
-		}
-		if err := addVertex(p, o, f[2], options); err != nil {
-			return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] index_v2=[%s]: %v", p.lineCount, face, f[2], err)
-		}
-		if size > 3 {
+		pushIndex(p.currGroup, o, corners[0].unified)
+		pushIndex(p.currGroup, o, corners[1].unified)
+		pushIndex(p.currGroup, o, corners[2].unified)
+		if len(f) > 3 {
 			// quad face
 			p.triangles++
-			if err := addVertex(p, o, f[2], options); err != nil {
-				return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] index_v2=[%s]: %v", p.lineCount, face, f[2], err)
-			}
-			if err := addVertex(p, o, f[3], options); err != nil {
-				return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] index_v3=[%s]: %v", p.lineCount, face, f[3], err)
-			}
-			if err := addVertex(p, o, f[0], options); err != nil {
-				return ErrNonFatal, fmt.Errorf("parseLine: line=%d bad face=[%s] index_v0=[%s]: %v", p.lineCount, face, f[0], err)
-			}
+			pushIndex(p.currGroup, o, corners[2].unified)
+			pushIndex(p.currGroup, o, corners[3].unified)
+			pushIndex(p.currGroup, o, corners[0].unified)
 		}
 	case strings.HasPrefix(line, "v "):
 		p.vertLines++
